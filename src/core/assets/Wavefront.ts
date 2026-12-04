@@ -30,10 +30,10 @@ export interface WavefrontMaterial {
 
 /** The material used for faces with no `usemtl`, or a name the MTL file lacks. */
 export const DEFAULT_MATERIAL: WavefrontMaterial = Object.freeze({
-  Ka: Object.freeze(Vec3.Zero()),
+  Ka: Object.freeze(Vec3.One()),
   Kd: Object.freeze(new Vec3(0.8, 0.8, 0.8)),
-  Ks: Object.freeze(Vec3.Zero()),
-  Ns: 0,
+  Ks: Object.freeze(Vec3.One()),
+  Ns: 8,
   d: 1,
   maps: {},
 });

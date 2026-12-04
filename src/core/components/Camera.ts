@@ -198,10 +198,11 @@ export class Camera extends SceneNode {
 
   /** Returns camera view matrix. **/
   getViewMatrix(target?: Vec3): Mat4 {
+    const up = Vec3.equal(this.getForwardVector(), new Vec3(0, -1, 0)) ? new Vec3(0, 0, -1) : new Vec3(0, 1, 0);
     return Transforms.lookAt(
       this.getCameraPosition(),
       target ?? Vec3.add(this.getCameraPosition(), this.getForwardVector()),
-      new Vec3(0, 1, 0)
+      up
     );
   }
 
@@ -227,7 +228,7 @@ export class Camera extends SceneNode {
         this.orthoBound?.width.y ?? 1.0,
         this.orthoBound?.height.x ?? -1.0,
         this.orthoBound?.height.y ?? 1.0,
-        this.clipFar,
+        this.clipNear,
         this.clipFar
       );
     }

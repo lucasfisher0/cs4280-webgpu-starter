@@ -28,7 +28,6 @@ const cardinalB = (tension: number) => {
   return [[0, 1, 0, 0], [-s, 0, s, 0], [2 * s, s - 3, 3 - 2 * s, -s], [-s, 2 - s, s - 2, s]];
 };
 
-
 // --- Gather rules: the user's points P -> a list of 4-value segments ---
 // P is an array of [x, y] points. Each gather function returns an array
 // of segments, and each segment is an array of four [x, y] control
@@ -45,7 +44,6 @@ function gatherBezier(P: Vec3[], _closed: boolean) {
     segments.push([P[3 * i]!, P[3 * i + 1]!, P[3 * i + 2]!, P[3 * i + 3]!]);
   return segments;
 }
-
 
 const DEFAULT_POINTS: Vec3[] = [
   new Vec3(-1.25, 0.0, -0.5  ),
@@ -120,7 +118,7 @@ export class SplineNode extends SceneNode {
 
       // One shader module, one pipeline per (vertex entry point, topology).
       // None has a vertex buffer: everything comes from the storage buffers.
-      const shaderModule = device.createShaderModule({ code: shaderCode });
+      const shaderModule = device.createShaderModule({ label: "spline-shaders", code: shaderCode });
       const layout = device.createPipelineLayout({ bindGroupLayouts: [SplineNode.bindGroupLayout] });
       const makePipeline = (entryPoint: string, topology: GPUPrimitiveTopology) => device.createRenderPipeline({
         layout,
@@ -131,10 +129,10 @@ export class SplineNode extends SceneNode {
         depthStencil: { format: 'depth24plus', depthWriteEnabled: false, depthCompare: 'always' }
       });
 
-      SplineNode.curvePipeline = makePipeline('vs_curve', 'line-strip');
-      SplineNode.stripPipeline = makePipeline('vs_polygon', 'line-strip');
-      SplineNode.pairsPipeline = makePipeline('vs_polygon', 'line-list');
-      SplineNode.pointPipeline = makePipeline('vs_point', 'triangle-strip');
+      SplineNode.curvePipeline ??= makePipeline('vs_curve', 'line-strip');
+      SplineNode.stripPipeline ??= makePipeline('vs_polygon', 'line-strip');
+      SplineNode.pairsPipeline ??= makePipeline('vs_polygon', 'line-list');
+      SplineNode.pointPipeline ??= makePipeline('vs_point', 'triangle-strip');
     }
 
     this.bindGroup = device.createBindGroup({
@@ -158,19 +156,19 @@ export class SplineNode extends SceneNode {
       this.controlData.set(Vec4.flatArray(pad), 16 * i);
     });
     this.#device.queue.writeBuffer(this.controlBuffer, 0, this.controlData);
-    this.pointData.set(Vec4.flatArray(P.map(x => new Vec4(x.x, x.y, x.z, 0))));
+    this.pointData.set(Vec4.flatArray(P.map(x => new Vec4(x.x, x.y, x.z, 1))));
     this.#device.queue.writeBuffer(this.pointBuffer, 0, this.pointData);
 
     // MVP
-    const model = this.worldTransform;
+    const model = this.transform.worldTransform;
     const view = Camera.activeCamera.getViewMatrix();
     const proj = Camera.activeCamera.getProjection();
     const mvp = Mat4.multiplyAll([proj, view, model]);
 
     this.f32.set(B.flat(), 0);                    // floats 0-15, row by row
     this.f32.set(mvp.toArray(), 16);              // floats 16-31, row by row
-    this.u32[32] = this.samples;                        // byte 128, a u32
-    this.u32[34] = Math.max(1, P.length);       // byte 136, a u32
+    this.u32[32] = this.samples;                        // byte 128, u32
+    this.u32[34] = Math.max(1, P.length);       // byte 136, u32
     this.#device.queue.writeBuffer(this.uniformBuffer, 0, this.uniformData);
 
     pass.setBindGroup(0, this.bindGroup);

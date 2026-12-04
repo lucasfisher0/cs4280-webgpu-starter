@@ -135,4 +135,28 @@ export class Vec3 {
   static scalarTriple(a: Vec3, b: Vec3, c: Vec3): number {
     return JSVec3.scalarTriple(a.toArray(), b.toArray(), c.toArray());
   }
+
+  static equal(a: Vec3, b: Vec3): boolean {
+    return (
+        a.x === b.x &&
+        a.y === b.y &&
+        a.z === b.z
+    );
+  }
 }
+
+export type Range = [Vec3, Vec3];
+
+// Quick accessor for v.x, v.y, v.z in an iterator without having to convert to array
+export interface AxisAccessor {
+  name: "x" | "y" | "z";
+  get: (v: Vec3) => number;
+  set: (v: Vec3, n: number) => void;
+}
+
+export const AXES: readonly AxisAccessor[] = [
+  { name: "x", get: v => v.x, set: (v, n) => { v.x = n; } },
+  { name: "y", get: v => v.y, set: (v, n) => { v.y = n; } },
+  { name: "z", get: v => v.z, set: (v, n) => { v.z = n; } },
+];
+
