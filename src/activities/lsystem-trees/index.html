@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WebGPU L-System Trees</title>
+  <style>
+    body {
+      margin: 0;
+      background: #27272a;
+      display: flex;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    canvas {
+      width: min(90vw, 600px);
+      aspect-ratio: 1;
+      display: block;
+    }
+  </style>
+</head>
+
+<body>
+  <canvas id="gpu-canvas"></canvas>
+
+  <script type="module">
+    import { initializeWebGPU, createBuffer, animate } from "@/lib/webgpu.js";
+    import GUI from "lil-gui";
+
+    // L-system trees (Module 13).
+    //   1. rewrite(): replace every symbol that has a rule, all at once
+    //   2. turtle():  walk the final string and record line segments
+    //   3. WebGPU draws the segments as a line list
+    // A symbol with several rules picks one at random (a stochastic grammar).
+    //
+
+    const grammars = {
+      "fractal plant": {
+        axiom: "X", angle: 25, generations: 5, maxGenerations: 7,
+        rules: { X: [["f+[[X]-X]-f[-fX]+X", 1]], f: [["ff", 1]] },
+      },
+      "binary tree": {
+        axiom: "X", angle: 30, generations: 7, maxGenerations: 10,
+        rules: { X: [["f[+X][-X]", 1]], f: [["ff", 1]] },
+      },
+      "reading (stochastic)": {
+        axiom: "S", angle: 60, generations: 15, maxGenerations: 40,
+        rules: {
+          S: [["A", 1]],
+          A: [["[+B]fA", 0.5], ["[-B]fA", 0.45], ["B", 0.05]],
+          B: [["fB", 0.7], ["f@", 0.3]],
+        },
+      },
+    };
+
+    // Stochastic rules: pick one output from [[output, probability], ...].
+    function chooseRule(options) {
+      let r = Math.random();
+      for (const [out, p] of options) {
+        r -= p;
+        if (r <= 0) return out;
+      }
+      return options.at(-1)[0];
+    }
+
+    // One generation: every symbol with a rule is replaced; the rest stay.
+    function rewrite(s, rules) {
+      // TODO 1: build and return a new string. For each character ch of s:
+      //   - if rules[ch] exists, append chooseRule(rules[ch])
+      //   - otherwise append ch unchanged (a terminal)
+      let out = "";
+      for (const ch of s) {
+        out += rules[ch] ? chooseRule(rules[ch]) : ch;
+      }
+      return out;
+    }
+
+    // f: move forward and draw   +/-: turn   [: push state   ]: pop state   @: leaf
+    function turtle(s, angle) {
+      let x = 0, y = 0, a = 90; // start at the origin, facing up
+      const stack = [], segments = [], leaves = [];
+      for (const ch of s) {
+        if (ch === "f") {
+          const nx = x + Math.cos((a * Math.PI) / 180);
+          const ny = y + Math.sin((a * Math.PI) / 180);
+          segments.push([x, y, nx, ny]);
+          x = nx;
+          y = ny;
+        }
+        // TODO 2: "+" turns left (a += angle); "-" turns right (a -= angle).
+        else if (ch === "+") a += angle;
+        else if (ch === "-") a -= angle;
+
+        // TODO 3: "[" pushes [x, y, a] onto stack; "]" pops them back.
+        else if (ch === "[") stack.push([x, y, a]);
+        else if (ch === "]") [x, y, a] = stack.pop();
+
+        else if (ch === "@") leaves.push([x, y]);
+      }
+      return { segments, leaves };
+    }
+
+    // Turn segments and leaves into vertices: x, y, r, g, b per vertex,
+    // scaled so the whole plant fits in clip space [-0.9, 0.9].
+    function buildVertices({ segments, leaves }) {
+      let minX = 0, maxX = 0, minY = 0, maxY = 0;
+      for (const [x0, y0, x1, y1] of segments) {
+        minX = Math.min(minX, x0, x1);
+        maxX = Math.max(maxX, x0, x1);
+        minY = Math.min(minY, y0, y1);
+        maxY = Math.max(maxY, y0, y1);
+      }
+      const scale = 1.8 / Math.max(maxX - minX, maxY - minY, 1);
+      const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2;
+      const X = (x) => (x - cx) * scale;
+      const Y = (y) => (y - cy) * scale;
+
+      const data = [];
+      const brown = [0.6, 0.45, 0.25], green = [0.3, 0.8, 0.4];
+      for (const [x0, y0, x1, y1] of segments) {
+        data.push(X(x0), Y(y0), ...brown, X(x1), Y(y1), ...brown);
+      }
+      // Each leaf is a small green "x" made of two short lines.
+      const d = 0.012;
+      for (const [x, y] of leaves) {
+        data.push(X(x) - d, Y(y) - d, ...green, X(x) + d, Y(y) + d, ...green);
+        data.push(X(x) - d, Y(y) + d, ...green, X(x) + d, Y(y) - d, ...green);
+      }
+      return new Float32Array(data);
+    }
+
+    const wgslSource = `
+      struct VOut {
+        @builtin(position) pos : vec4<f32>,
+        @location(0) color : vec3<f32>,
+      };
+
+      @vertex
+      fn vs_main(@location(0) position : vec2<f32>, @location(1) color : vec3<f32>) -> VOut {
+        return VOut(vec4(position, 0.0, 1.0), color);
+      }
+
+      @fragment
+      fn fs_main(in : VOut) -> @location(0) vec4<f32> {
+        return vec4(in.color, 1.0);
+      }
+    `;
+
+    const { canvas, device, context, format } = await initializeWebGPU("gpu-canvas");
+
+    const module = device.createShaderModule({ code: wgslSource });
+    const pipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: {
+        module,
+        entryPoint: "vs_main",
+        buffers: [{
+          arrayStride: 5 * 4, // x, y, r, g, b
+          attributes: [
+            { shaderLocation: 0, offset: 0, format: "float32x2" },
+            { shaderLocation: 1, offset: 2 * 4, format: "float32x3" },
+          ],
+        }],
+      },
+      fragment: { module, entryPoint: "fs_main", targets: [{ format }] },
+      primitive: { topology: "line-list" },
+    });
+
+    const state = { grammar: "fractal plant", generations: 5, regrow: () => build() };
+    let vertexBuffer = null;
+    let vertexCount = 0;
+
+    function build() {
+      const g = grammars[state.grammar];
+      let s = g.axiom;
+      for (let k = 0; k < state.generations; k++) s = rewrite(s, g.rules);
+      const vertices = buildVertices(turtle(s, g.angle));
+
+      if (vertexBuffer) vertexBuffer.destroy();
+      vertexBuffer = createBuffer(device, vertices, GPUBufferUsage.VERTEX);
+      vertexCount = vertices.length / 5;
+    }
+
+    const gui = new GUI();
+    gui.add(state, "grammar", Object.keys(grammars)).onChange(() => {
+      const g = grammars[state.grammar];
+      state.generations = g.generations;
+      genController.max(g.maxGenerations).updateDisplay();
+      build();
+    });
+    const genController = gui.add(state, "generations", 1, 7, 1).onChange(build);
+    gui.add(state, "regrow").name("new random choices");
+
+    build();
+
+    animate({
+      canvas,
+      device,
+      context,
+      depth: false,
+      clearColor: { r: 0.95, g: 0.95, b: 0.93, a: 1 },
+      onFrame: ({ renderPass }) => {
+        if (vertexCount === 0) return; // e.g. the stochastic grammar after 1 generation
+        renderPass.setPipeline(pipeline);
+        renderPass.setVertexBuffer(0, vertexBuffer);
+        renderPass.draw(vertexCount);
+      },
+    });
+  </script>
+</body>
+
+</html>

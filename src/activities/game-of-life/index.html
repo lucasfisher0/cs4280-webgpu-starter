@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WebGPU Game of Life</title>
+  <style>
+    body {
+      margin: 0;
+      background: #27272a;
+      display: flex;
+      justify-content: center;
+      padding: 24px;
+    }
+
+    canvas {
+      width: min(90vw, 768px);
+      aspect-ratio: 3 / 2;
+      display: block;
+    }
+  </style>
+</head>
+
+<body>
+  <canvas id="gpu-canvas"></canvas>
+
+  <script type="module">
+    import { initializeWebGPU, createBuffer, animate } from "@/lib/webgpu.js";
+    import GUI from "lil-gui";
+
+    // Conway's Game of Life (Module 13). The grid lives in a GPU storage
+    // buffer, one u32 per cell (0 = dead, 1 = alive). Each generation:
+    //   1. a compute shader reads `cells` and writes the next state to `next`
+    //   2. we copy `next` back into `cells`
+    //   3. a render pass draws `cells` as a full-screen picture
+    //
+
+    const W = 96, H = 64;
+
+    const wgslSource = `
+      const W = ${W}u;
+      const H = ${H}u;
+
+      @group(0) @binding(0) var<storage, read> cells : array<u32>;
+      @group(0) @binding(1) var<storage, read_write> next : array<u32>;
+
+      // Cell (x, y) -> array index, wrapping around the edges.
+      fn cellIndex(x : i32, y : i32) -> u32 {
+        let wx = u32((x + i32(W)) % i32(W));
+        let wy = u32((y + i32(H)) % i32(H));
+        return wy * W + wx;
+      }
+
+      // ---- Compute: one thread per cell --------------------------------
+      @compute @workgroup_size(8, 8)
+      fn lifeStep(@builtin(global_invocation_id) id : vec3<u32>) {
+        if (id.x >= W || id.y >= H) { return; }
+        let x = i32(id.x);
+        let y = i32(id.y);
+
+        // TODO 1: count the live neighbors n of cell (x, y).
+        //   Loop dx and dy over -1, 0, 1, skip (0, 0), and add
+        //   cells[cellIndex(x + dx, y + dy)].
+        var n = 0u;
+        for (var dy = -1; dy <= 1; dy++) {
+          for (var dx = -1; dx <= 1; dx++) {
+            if (dx != 0 || dy != 0) {
+              n += cells[cellIndex(x + dx, y + dy)];
+            }
+          }
+        }
+
+        // TODO 2: apply the rules and write the result to next[cellIndex(x, y)].
+        //   - a dead cell with exactly 3 live neighbors becomes alive (1u)
+        //   - a live cell with 2 or 3 live neighbors stays alive (1u)
+        //   - every other cell is dead (0u)
+        let alive = cells[cellIndex(x, y)] == 1u;
+        if (n == 3u || (alive && n == 2u)) {
+          next[cellIndex(x, y)] = 1u;
+        } else {
+          next[cellIndex(x, y)] = 0u;
+        }
+      }
+
+      // ---- Render: a full-screen triangle, colored by cell -------------
+      struct VOut {
+        @builtin(position) pos : vec4<f32>,
+        @location(0) uv : vec2<f32>,
+      };
+
+      @vertex
+      fn vs_main(@builtin(vertex_index) i : u32) -> VOut {
+        var corners = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+        let p = corners[i];
+        // uv: (0,0) at the top-left of the canvas, (1,1) at the bottom-right.
+        return VOut(vec4(p, 0.0, 1.0), vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5));
+      }
+
+      @fragment
+      fn fs_main(in : VOut) -> @location(0) vec4<f32> {
+        let c = min(vec2<u32>(in.uv * vec2(f32(W), f32(H))), vec2(W - 1u, H - 1u));
+        if (cells[c.y * W + c.x] == 1u) {
+          return vec4(0.5, 0.82, 0.5, 1.0);
+        }
+        return vec4(0.07, 0.07, 0.07, 1.0);
+      }
+    `;
+
+    const { canvas, device, context, format } = await initializeWebGPU("gpu-canvas");
+
+    // Two storage buffers: the current generation and the next one.
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST;
+    const randomCells = () => Uint32Array.from({ length: W * H }, () => (Math.random() < 0.3 ? 1 : 0));
+    const cellsBuffer = createBuffer(device, randomCells(), usage);
+    const nextBuffer = createBuffer(device, new Uint32Array(W * H), usage);
+
+    const module = device.createShaderModule({ code: wgslSource });
+
+    const computePipeline = device.createComputePipeline({
+      layout: "auto",
+      compute: { module, entryPoint: "lifeStep" },
+    });
+    const computeBindGroup = device.createBindGroup({
+      layout: computePipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: cellsBuffer } },
+        { binding: 1, resource: { buffer: nextBuffer } },
+      ],
+    });
+
+    const renderPipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module, entryPoint: "vs_main" },
+      fragment: { module, entryPoint: "fs_main", targets: [{ format }] },
+    });
+    const renderBindGroup = device.createBindGroup({
+      layout: renderPipeline.getBindGroupLayout(0),
+      entries: [{ binding: 0, resource: { buffer: cellsBuffer } }],
+    });
+
+    function stepGeneration() {
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(computePipeline);
+      pass.setBindGroup(0, computeBindGroup);
+      pass.dispatchWorkgroups(Math.ceil(W / 8), Math.ceil(H / 8));
+      pass.end();
+      encoder.copyBufferToBuffer(nextBuffer, 0, cellsBuffer, 0, W * H * 4);
+      device.queue.submit([encoder.finish()]);
+      state.generation++;
+    }
+
+    const state = {
+      run: true,
+      speed: 10, // generations per second
+      generation: 0,
+      step: stepGeneration,
+      randomize: () => {
+        device.queue.writeBuffer(cellsBuffer, 0, randomCells());
+        state.generation = 0;
+      },
+    };
+
+    const gui = new GUI();
+    gui.add(state, "run");
+    gui.add(state, "speed", 1, 60, 1).name("generations / s");
+    gui.add(state, "step").name("step once");
+    gui.add(state, "randomize");
+    gui.add(state, "generation").listen().disable();
+
+    let sinceStep = 0;
+    animate({
+      canvas,
+      device,
+      context,
+      depth: false,
+      onFrame: ({ renderPass, dt }) => {
+        sinceStep += dt;
+        if (state.run && sinceStep >= 1 / state.speed) {
+          stepGeneration();
+          sinceStep = 0;
+        }
+        renderPass.setPipeline(renderPipeline);
+        renderPass.setBindGroup(0, renderBindGroup);
+        renderPass.draw(3);
+      },
+    });
+  </script>
+</body>
+
+</html>

@@ -32,6 +32,8 @@ const pages = [
   "activities/globe/index.html",
   "activities/sierpinski/index.html",
   "activities/splines/index.html",
+  "activities/game-of-life/index.html",
+  "activities/lsystem-trees/index.html",
   "activities/rtracer/index.html",
   "activities/pathtracer/index.html",
   "activities/pathtracer/step1.html",
